@@ -5,7 +5,7 @@
 // Internet: WiFi, or a phone hotspot in the vehicle. (A SIM800 version comes with SIM support in a later library.)
 // Library: "TinyGPSPlus" by Mikal Hart (Library Manager).
 // Wiring: GPS VCC -> 3V3 (or 5V if your module has a regulator), GND -> GND, GPS TX -> board RX pin, GPS RX -> board TX pin:
-//   ESP32 RX 16 / TX 17 (Serial2), ESP8266 NodeMCU RX D7 (GPIO 13) / TX D8 (GPIO 15) (software serial), Pico W RX GP1 / TX GP0 (Serial1).
+//   ESP32 / S2 / S3 RX 16 / TX 17, ESP32-C3 RX 7 / TX 10, ESP32-C6 RX 4 / TX 5 (Serial1), ESP8266 NodeMCU RX D7 (GPIO 13) / TX D8 (GPIO 15) (software serial), Pico W RX GP1 / TX GP0 (Serial1).
 //   Theft relay IN -> ZAP_PIN_RELAY1 (ESP32 GPIO 26). Put the GPS antenna where it sees the sky.
 // App: + Add device > GPS tracker. Commands: LOC (position now), THEFT ON / THEFT OFF.
 // ESP32-C3 / C6: Tools > Partition Scheme > "Minimal SPIFFS (1.9MB APP with OTA)" (the default is too small there).
@@ -17,9 +17,15 @@ const int GPS_BAUD = 9600;
 const int THEFT_PIN = ZAP_PIN_RELAY1;
 const float MOVING_KMH = 5;            // faster than this = moving
 TinyGPSPlus gps;
-#if defined(ESP32)
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+  const int GPS_RX = 7, GPS_TX = 10;
+  HardwareSerial& gpsSerial = Serial1;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+  const int GPS_RX = 4, GPS_TX = 5;
+  HardwareSerial& gpsSerial = Serial1;
+#elif defined(ESP32)                     // ESP32, S2, S3
   const int GPS_RX = 16, GPS_TX = 17;
-  HardwareSerial& gpsSerial = Serial2;
+  HardwareSerial& gpsSerial = Serial1;
 #elif defined(ESP8266)
   #include <SoftwareSerial.h>
   const int GPS_RX = 13, GPS_TX = 15;
