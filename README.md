@@ -1,4 +1,4 @@
-# Zapnode library 1.1.2
+# Zapnode library 1.2.0
 
 Connect your IoT board to the Zapnode app in a few lines: switches, sliders, sensor graphs, alerts.
 
@@ -9,6 +9,8 @@ Connect your IoT board to the Zapnode app in a few lines: switches, sliders, sen
 | ESP32 | ESP32 DevKit, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6 | "esp32" by Espressif (2.x or newer) |
 | ESP8266 | NodeMCU, Wemos D1 mini, ESP-01 / ESP-01S, ESP-12 | "esp8266" by ESP8266 Community |
 | Raspberry Pi Pico W | Pico W, Pico 2 W | "Raspberry Pi Pico/RP2040/RP2350" by Earle F. Philhower |
+
+Internet link: WiFi on every board above. ESP32 boards can also use a **SIM modem** or an **Ethernet cable** (see below).
 
 Pico W: add `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`
 to File > Preferences > Additional boards manager URLs first. For code updates from the app pick
@@ -91,12 +93,51 @@ with `Zapnode.setTime()` in `setup()`. `Zapnode.utcTime()` gives the internet ti
 - "last run" shows the timer at the right time, but nothing switched: wiring or hardware.
 - It ran, but the wrong thing happened: the switch's command or your code.
 
+## SIM modem instead of WiFi (1.2.0)
+
+For places with no WiFi: vehicles, farms, pumps. Works with the modems that the library **TinyGSM** supports
+(SIM800L, SIM7600, A7670, SIM7000 and more) on an ESP32. Install **TinyGSM** (by Volodymyr Shymanskyy) and
+**ESP_SSLClient** (by Mobizt) from the Library Manager. Examples `07_SimRelay` and `09_SimGpsTracker` are ready for the
+LilyGO T-Call (ESP32 + SIM800L); `07_SimRelay` is tested on a real T-Call.
+
+```cpp
+#define TINY_GSM_MODEM_SIM800        // your modem
+#define ZAPNODE_SIM
+#include <TinyGsmClient.h>
+#include <ESP_SSLClient.h>
+#include <Zapnode.h>
+TinyGsm modem(Serial1);
+TinyGsmClient gsm(modem);
+// setup(): start the modem (power pins, Serial1.begin, modem.restart()), then
+Zapnode.useSim(modem, gsm, "your.apn");    // instead of setWiFi
+```
+
+- The connection is encrypted on the ESP32 itself, so even a 2G SIM800L uses the secure port 8883.
+- The board clock comes from the mobile network (timers and the rolling code need it).
+- If the mobile network or the data link drops, the board tries again every 10 s for the first 2 minutes, then every 30 s. After a power cut it is usually back online within a minute.
+- The state is sent every 5 minutes and on every change, to save data: about 1-2 MB a day for a simple board.
+- No local page on SIM (phones nearby cannot reach a SIM address). Bluetooth control still works with `ZAPNODE_BLE`.
+- Pick Tools > Partition Scheme > "Minimal SPIFFS (1.9MB APP with OTA)".
+- Power: SIM modems draw up to 2 A in short bursts. A weak supply makes the modem restart again and again.
+
+## Ethernet instead of WiFi (1.2.0)
+
+ESP32 boards with a network cable: WT32-ETH01 and other LAN8720 boards, or an ESP32 / S3 / C3 with a W5500 module
+(esp32 board package 3.0 or newer). Start the cable in `setup()` and call `Zapnode.useEthernet(ETH)` before `begin()`;
+everything else works as on WiFi (encryption, internet clock, local page). Example `08_Ethernet`.
+
 ## Limits (server)
 
 The server keeps at most 100 values per board (8 KB state), text values up to 200 characters, value names of 1-24
 letters, numbers, `_ . -`, groups up to 16 values, lists up to 64 items, and 30 events per hour.
 The library helps: longer text is cut to 200 characters, a bad value name is not sent (warning on Serial),
 and NaN / inf (a sensor that did not answer) is sent as `null`.
+
+## What changed in 1.2.0
+
+- SIM modems on ESP32: `Zapnode.useSim()` with TinyGSM (SIM800L, SIM7600, A7670 ...), encrypted on the board, clock from the mobile network, state every 5 min, reconnect every 10 s for the first 2 min. Examples `07_SimRelay`, `09_SimGpsTracker`.
+- Ethernet on ESP32: `Zapnode.useEthernet(ETH)` (WT32-ETH01, LAN8720, W5500). Example `08_Ethernet`.
+- The app sees the link in the state (`"link":"SIM"` or `"Ethernet"`); STATUS shows the link and its signal.
 
 ## What changed in 1.1.2
 

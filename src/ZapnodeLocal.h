@@ -110,8 +110,8 @@ String infoJson() {
 String localText() {
   if (!localOn) return "Local control is OFF (Zapnode.setLocal)";
   String s = "Local control: ";
-  if (WiFi.status() == WL_CONNECTED) s += "http://" + WiFi.localIP().toString() + "/ or http://" + String(MQTT_ID) + ".local/";
-  else s += "no WiFi now";
+  if (hasLocalPage() && netUp()) s += "http://" + netIp() + "/ or http://" + String(MQTT_ID) + ".local/";
+  else s += hasLocalPage() ? String("no ") + linkName() + " now" : String("no local page on SIM");
 #if defined(ZAPNODE_HAS_BLE)
   s += ", Bluetooth \"" + bleName() + "\"";
 #endif
@@ -201,6 +201,12 @@ void bleLoop();
 
 void localSetup() {
   const char* paths[] = { "/api/info", "/api/nonce", "/api/login", "/api/ui", "/api/state", "/api/cmd", "/api/logout" };
+  if (!hasLocalPage()) {                        // SIM: no local page (phones can't reach a SIM address); Bluetooth still works
+#if defined(ZAPNODE_HAS_BLE)
+    if (localOn) bleSetup();
+#endif
+    return;
+  }
   for (const char* p : paths) server.on(p, HTTP_OPTIONS, localOptions);
   server.on("/api/info", [] { if (localAllowed()) server.send(200, "application/json", infoJson()); });
   server.on("/api/nonce", [] { if (!localAllowed()) return; newNonce(lnonce); lnonceAt = millis(); server.send(200, "text/plain", lnonce); });
@@ -225,11 +231,11 @@ void localSetup() {
 #if defined(ZAPNODE_HAS_BLE)
   if (localOn) bleSetup();
 #endif
-  if (localOn) Serial.println("Local control ON: page at http://<board IP>/ once on WiFi (type LOCAL in Serial Monitor)");
+  if (localOn) Serial.println((String("Local control ON: page at http://<board IP>/ once on ") + linkName() + " (type LOCAL in Serial Monitor)").c_str());
 }
 
 void localLoop() {
-  if (localOn && !mdnsOn && !setupMode && WiFi.status() == WL_CONNECTED) {
+  if (localOn && hasLocalPage() && !mdnsOn && !setupMode && netUp()) {
     mdnsOn = MDNS.begin(MQTT_ID);
     if (mdnsOn) { MDNS.addService("http", "tcp", 80); Serial.println(localText()); }
   }

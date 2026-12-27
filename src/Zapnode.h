@@ -1,5 +1,6 @@
 // Zapnode.h: connect an IoT board to the Zapnode app in a few lines.
 // Boards: ESP32 / ESP32-S2 / S3 / C3 / C6, ESP8266 (NodeMCU, D1 mini, ESP-01), Raspberry Pi Pico W.
+// Internet: WiFi (all boards), a SIM modem (Zapnode.useSim, TinyGSM), Ethernet on ESP32 (Zapnode.useEthernet).
 //
 //   #include <Zapnode.h>
 //   #include "secrets.h"          // ZAP_ID, ZAP_KEY, ZAP_HOST, ZAP_CA, WIFI_NAME, WIFI_PASS, SETUP_CODE
@@ -59,6 +60,11 @@
 //        then the timers that started or stopped while the board was off are applied; Zapnode.startOff()
 //        for switches that must stay OFF after a power cut (heater, pump, motor); changes made with no server
 //        are sent later with their time and source; Zapnode.sendLocation() for GPS trackers (example 06_GpsTracker)
+//   1.2.0 (25 Dec 2026): SIM modems (Zapnode.useSim with TinyGSM: SIM800L, SIM7600, A7670 ...), encrypted on the
+//        board itself so 2G modems use port 8883 too, clock from the mobile network, state every 5 min on SIM;
+//        Ethernet on ESP32 (Zapnode.useEthernet: WT32-ETH01, LAN8720, W5500); state "link" = SIM / Ethernet;
+//        link down: tries every 10 s for the first 2 min, then every 30 s;
+//        examples 07_SimRelay, 08_Ethernet, 09_SimGpsTracker
 #pragma once
 #include <Arduino.h>
 #include <functional>
@@ -75,12 +81,20 @@
 #elif defined(ZAPNODE_BLE)
   #warning "Zapnode: Bluetooth control is for ESP32 boards only in this version, ZAPNODE_BLE is ignored"
 #endif
+#if defined(ZAPNODE_SIM)                       // 1.2.0: SIM modem instead of WiFi (put #define TINY_GSM_MODEM_... first)
+  #ifndef TINY_GSM_RX_BUFFER
+    #define TINY_GSM_RX_BUFFER 1024             // bigger receive buffer: encrypted data comes in large blocks
+  #endif
+  #include <TinyGsmClient.h>                    // library "TinyGSM" by Volodymyr Shymanskyy
+  #include <ESP_SSLClient.h>                    // library "ESP_SSLClient" by Mobizt: encryption on the board itself
+#endif
 #include "EspOta.h"
 #include "EspOtp.h"
 #include <time.h>
+#include <sys/time.h>
 #include <DNSServer.h>
 
-#define ZAPNODE_LIB_VERSION "1.1.2"
+#define ZAPNODE_LIB_VERSION "1.2.0"
 
 namespace zapnode_impl {
 
@@ -383,11 +397,62 @@ bool netSent = false;            // the first state after a server connection ca
 bool everOnline = false;         // reached the server at least once since this start
 
 bool localOn = true;              // local page / local API / Bluetooth allowed (Zapnode.setLocal)
+
+// 1.2.0: the link to the internet. WiFi by default; Zapnode.useSim() / Zapnode.useEthernet() change it.
+enum { LINK_WIFI = 0, LINK_SIM = 1, LINK_ETH = 2 };
+uint8_t linkType = LINK_WIFI;
+Client* linkClient = nullptr;                    // SIM: the encrypted (or plain) client over the modem
+std::function<bool()> linkUp;                    // link ready (SIM: data on; Ethernet: cable in + IP address)
+std::function<void()> linkKeep;                  // bring the link back (called while it is down, every 10 s for 2 min, then every 30 s)
+std::function<int()> linkRssi;                   // signal in dBm, 0 = not known
+std::function<String()> linkIp;
+std::function<uint32_t()> linkTime;              // SIM: UTC time from the network (no internet time servers over SIM)
+std::function<void(uint32_t)> linkCertTime;      // SIM: certificate dates are checked with this time
+std::function<void()> linkPrepare;               // SIM: set up the client once the CA is known
+uint32_t civilToUtc(int y, int mo, int d, int h, int mi, int se) {   // date + time (UTC) -> seconds since 1970
+  y -= mo <= 2; int era = (y >= 0 ? y : y - 399) / 400; unsigned yoe = (unsigned)(y - era * 400);
+  unsigned doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = (long)era * 146097 + (long)doe - 719468;
+  return (uint32_t)((int64_t)days * 86400 + h * 3600L + mi * 60L + se);   // 64-bit: fine after 2038
+}
+const char* linkName() { return linkType == LINK_SIM ? "SIM" : linkType == LINK_ETH ? "Ethernet" : "WiFi"; }
+unsigned long linkCheckAt = 0; bool linkWasUp = false;
+bool netUp() {
+  if (linkType == LINK_WIFI) return WiFi.status() == WL_CONNECTED;
+  if (linkType == LINK_SIM) {                    // asking the modem costs time: at most every 10 s, never while connected
+    if (mqtt.connected()) return linkWasUp = true;
+    if (linkCheckAt && millis() - linkCheckAt < 10000) return linkWasUp;
+    linkCheckAt = millis();
+  }
+  return linkWasUp = (linkUp && linkUp());
+}
+String netIp() { if (!netUp()) return ""; return linkType == LINK_WIFI ? WiFi.localIP().toString() : (linkIp ? linkIp() : String("")); }
+int netRssi() { return linkType == LINK_WIFI ? (int)WiFi.RSSI() : (linkRssi ? linkRssi() : 0); }
+bool hasLocalPage() { return linkType != LINK_SIM; }   // a SIM has no address that phones nearby can open
+void linkClock() {                               // SIM: set the board clock from the mobile network
+  if (!linkTime || time(nullptr) > 1700000000) return;
+  uint32_t t = linkTime();
+  if (t > 1700000000) { struct timeval tv = { (time_t)t, 0 }; settimeofday(&tv, nullptr); Serial.println("Clock set from the mobile network"); }
+}
+void linkLoop() {                                // non-WiFi link is down: try every 10 s for the first 2 min, then every 30 s
+  static unsigned long last = 0, seen = 0, downSince = 0; static bool first = true;
+  unsigned long now = millis();
+  if (first || now - seen > 1000) downSince = now;  // not called for 1 s = the link was up: a new outage starts
+  seen = now;
+  if (!first && now - last < (now - downSince < 120000UL ? 10000UL : 30000UL)) return;
+  first = false; last = now;
+  if (everOnline) wifiLost = true;
+  Serial.printf("%s link down, connecting...\n", linkName());
+  if (linkKeep) linkKeep();
+  linkCheckAt = 0;                               // ask the modem again now
+  if (netUp()) { Serial.printf("%s link up, IP %s\n", linkName(), netIp().c_str()); linkClock(); }
+}
 String stateJson(bool online) {
-  String ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "";
+  String ip = hasLocalPage() ? netIp() : "";
   String j = String("{\"online\":") + (online ? "true" : "false") + ",\"fw\":\"" + fwName + "\",\"led\":" + (led ? "true" : "false") +
-             ",\"rssi\":" + (int)WiFi.RSSI() + ",\"chip\":\"" + zapChipId() + "\",\"board\":\"" + ZAP_FAMILY + "\"" +
+             ",\"rssi\":" + netRssi() + ",\"chip\":\"" + zapChipId() + "\",\"board\":\"" + ZAP_FAMILY + "\"" +
              ",\"net\":{\"boot\":\"" + bootWhy + "\",\"up\":" + String(millis() / 1000) + ",\"wifiLost\":" + (wifiLost ? "true" : "false") +
+             (linkType != LINK_WIFI ? ",\"link\":\"" + String(linkName()) + "\"" : String("")) +
              (localOn && ip.length() ? ",\"ip\":\"" + ip + "\",\"local\":\"" + String(MQTT_ID) + ".local\"" : String("")) + "}";
   for (int p = 0; p < ZAP_PINS; p++) if (pinVal[p] >= 0) j += ",\"p" + String(p) + "\":" + String(pinVal[p]);
   j += userState();
@@ -789,6 +854,7 @@ void onCommand(String c) {
   }
   if (ota.command(c)) return;                       // "OTA ..." = code update from the app
   if (c.length() >= 4 && c.substring(0, 4).equalsIgnoreCase("WIFI") && (c.length() == 4 || c[4] == ' ')) {
+    if (linkType != LINK_WIFI) { reply(String("This board uses ") + linkName() + ", not WiFi"); return; }
     reply(wifiCommand(c.substring(4))); return;     // case kept: WiFi names and passwords
   }
   c.toUpperCase();
@@ -801,7 +867,7 @@ void onCommand(String c) {
   else if (c == "LOCAL") reply(localText());
   else if (c == "SCHED") reply(schedList());
   else if (c == "SCHED CLEAR") reply(schedClear());
-  else if (c == "STATUS") reply(String(fwName) + ", WiFi " + (int)WiFi.RSSI() + " dBm, up " + millis() / 60000 + " min");
+  else if (c == "STATUS") reply(String(fwName) + ", " + linkName() + " " + netRssi() + " dBm, up " + millis() / 60000 + " min");
   else if (userCommand(c)) {}
   else reply("Unknown: " + c);
   sendState();
@@ -840,13 +906,15 @@ void connectMqtt() {
   String will = "{\"online\":false}";
   String pw = otpPassword(MQTT_ID, MQTT_PASS, (uint32_t)time(nullptr));
   bool code = pw.length() > 0;
-  if (!code && millis() - clockAskedAt > 30000) startClock();             // no answer yet: ask the time servers again
+  if (!code && millis() - clockAskedAt > 30000) { if (linkType == LINK_SIM) { clockAskedAt = millis(); linkClock(); } else startClock(); }   // no answer yet: ask the time servers again
   if (!code && millis() < 60000) { Serial.println("waiting for clock"); return; }   // give NTP time (slow networks)
   if (!code) pw = MQTT_PASS;                      // clock still not set: plain key (refused if the app says "rolling code only")
   plainLogin = !code;
 #if defined(ZAP_BEARSSL)
-  if (useTls) net.setX509Time(time(nullptr));               // certificate dates are checked with the NTP clock
+  if (useTls && linkType != LINK_SIM) net.setX509Time(time(nullptr));   // certificate dates are checked with the NTP clock
 #endif
+  uint32_t nowUtc = (uint32_t)time(nullptr);
+  if (useTls && linkCertTime && nowUtc > 1700000000) linkCertTime(nowUtc);   // never a 1970 date: the certificate would look "not yet valid"
   if (mqtt.connect(MQTT_ID, MQTT_ID, pw.c_str(), tState.c_str(), 1, true, will.c_str())) {
     Serial.println(code ? "connected (rolling code)" : "connected (plain key, clock not set yet)");
     mqtt.subscribe(tCmd.c_str(), 1);
@@ -856,11 +924,13 @@ void connectMqtt() {
     if (offlineNote.length()) { mqtt.publish(tReply.c_str(), ("Changed on the board while the server was not reachable: " + String(offlineCut ? "(older ones left out) " : "") + offlineNote).c_str()); offlineNote = ""; offlineCut = false; }
   } else {
     Serial.printf("failed (%d), wrong ID or key?\n", mqtt.state());
+    if (linkType != LINK_SIM) {
 #if defined(ZAP_ESP32)
-    char e[100]; if (useTls && net.lastError(e, sizeof e)) Serial.printf("TLS: %s\n", e);
+      char e[100]; if (useTls && net.lastError(e, sizeof e)) Serial.printf("TLS: %s\n", e);
 #else
-    char e[100]; if (useTls && net.getLastSSLError(e, sizeof e)) Serial.printf("TLS: %s\n", e);
+      char e[100]; if (useTls && net.getLastSSLError(e, sizeof e)) Serial.printf("TLS: %s\n", e);
 #endif
+    }
   }
 }
 
@@ -878,11 +948,20 @@ void zapSetup() {
   tCmd   = String("dev/") + MQTT_ID + "/cmd";
   tReply = String("dev/") + MQTT_ID + "/reply";
   tLoc   = String("dev/") + MQTT_ID + "/loc";
-  startWiFi();                                    // saved WiFi, or the setup hotspot
+  if (linkType == LINK_WIFI) startWiFi();         // saved WiFi, or the setup hotspot
+  else {
+    if (linkType == LINK_ETH) setupWeb();         // Ethernet: local page on the cable network too
+    Serial.printf("Internet link: %s\n", linkName());
+  }
   localSetup();                                   // local page + local API (+ Bluetooth when ZAPNODE_BLE)
   bootReason();                                   // power cut / crash / update / restart, for the app
-  startClock();                                   // UTC clock for the rolling code
-  if (useTls) {
+  if (linkType != LINK_SIM) startClock();         // UTC clock for the rolling code (SIM: from the mobile network)
+  if (linkType == LINK_SIM && linkPrepare) linkPrepare();
+  if (linkType == LINK_SIM) {                     // SIM: client given by Zapnode.useSim (encrypted on the board when a CA is set)
+    mqtt.setClient(*linkClient);
+    mqtt.setServer(MQTT_HOST, useTls ? 8883 : 1883);
+    if (!useTls) Serial.println("WARNING: no CA certificate given, connection is NOT encrypted (port 1883)");
+  } else if (useTls) {
 #if defined(ZAP_BEARSSL)
     caList = new BearSSL::X509List(CA_CERT);
     net.setTrustAnchors(caList);
@@ -920,15 +999,16 @@ void zapLoop() {
   refreshPins();                                  // p<n> = the real pin
   static String line;                             // the same commands can be typed in the Serial Monitor
   while (Serial.available()) { char ch = Serial.read(); if (ch == '\n' || ch == '\r') { if (line.length()) onCommand(line); line = ""; } else if (line.length() < 1024) line += ch; }
-  server.handleClient();                          // setup page, or the local page when on WiFi
-  setupLoop(); tryLoop(); wifiLoop(); bootCountLoop();
+  if (hasLocalPage()) server.handleClient();      // setup page, or the local page when on WiFi / Ethernet
+  if (linkType == LINK_WIFI) { setupLoop(); tryLoop(); wifiLoop(); bootCountLoop(); }
   localLoop();                                    // mDNS name, Bluetooth commands (work with no internet)
-  if (setupMode || trying || WiFi.status() != WL_CONNECTED) { delay(5); return; }
+  if (linkType != LINK_WIFI && !netUp()) { linkLoop(); delay(5); return; }
+  if (setupMode || trying || !netUp()) { delay(5); return; }
   connectMqtt();
   if (pendingWifiNote.length() && mqtt.connected()) { reply(pendingWifiNote); pendingWifiNote = ""; }
   mqtt.loop();
   ota.loop();
-  if (mqtt.connected() && !ota.busy() && (stateDue || millis() - lastState > 30000)) { stateDue = false; sendState(); }
+  if (mqtt.connected() && !ota.busy() && (stateDue || millis() - lastState > (linkType == LINK_SIM ? 300000UL : 30000UL))) { stateDue = false; sendState(); }
 }
 
 
@@ -1005,6 +1085,60 @@ class ZapnodeClass {
     snprintf(b, sizeof b, "{\"lat\":%.6f,\"lon\":%.6f,\"spd\":%.0f,\"crs\":%.0f,\"sats\":%d}", lat, lon,
              isnan(speed) ? 0.0f : speed, isnan(course) ? 0.0f : course, sats);
     return mqtt.publish(tLoc.c_str(), b);
+  }
+  // 1.2.0 SIM modem instead of WiFi (SIM800L, SIM7600, A7670, SIM7000 ...). In your sketch, BEFORE #include <Zapnode.h>:
+  //   #define TINY_GSM_MODEM_SIM800   (your modem, see TinyGSM)   and   #define ZAPNODE_SIM
+  // Then: TinyGsm modem(SerialAT); TinyGsmClient gsm(modem);  and in setup(), before begin():
+  //   Zapnode.useSim(modem, gsm, "your.apn");   (APN user/password if your SIM needs them)
+  // The connection is encrypted on the board itself (library "ESP_SSLClient"), so even a 2G SIM800 uses port 8883.
+  // Board clock comes from the mobile network. State is sent every 5 min (and on every change) to save data.
+#if defined(ZAPNODE_SIM)
+  template <class M, class C>
+  void useSim(M& modem, C& gsm, const char* apn, const char* user = "", const char* pass = "") {
+    using namespace zapnode_impl;
+    static ESP_SSLClient tls;
+    static const char *sApn, *sUser, *sPass;
+    sApn = apn; sUser = user; sPass = pass;
+    M* m = &modem;
+    linkType = LINK_SIM;
+    linkUp = [m] { return m->isGprsConnected(); };
+    linkKeep = [m] {
+      if (!m->isNetworkConnected()) { Serial.println("SIM: no mobile network yet (signal? SIM card?)"); return; }   // quick check, no long wait in loop()
+      if (!m->isGprsConnected()) { Serial.print("SIM: data connection... "); Serial.println(m->gprsConnect(sApn, sUser, sPass) ? "OK" : "failed (APN?)"); }
+    };
+    linkRssi = [m] { int q = m->getSignalQuality(); return (q > 0 && q < 32) ? -113 + 2 * q : 0; };
+    linkIp = [m] { return m->getLocalIP(); };
+    linkTime = [m] {
+      int y = 0, mo, d, h, mi, se; float tz;
+      bool ok = m->getNetworkTime(&y, &mo, &d, &h, &mi, &se, &tz) && y >= 2024;   // network time (NITZ) first: no data used
+      if (!ok) { m->NTPServerSync("pool.ntp.org", 0); ok = m->getNetworkTime(&y, &mo, &d, &h, &mi, &se, &tz) && y >= 2024; }
+      if (!ok) return (uint32_t)0;
+      return civilToUtc(y, mo, d, h, mi, se) - (int32_t)lroundf(tz * 3600.0f);   // modem time is local: back to UTC
+    };
+    linkCertTime = [](uint32_t t) { tls.setX509Time(t); };
+    linkPrepare = [&gsm] {                        // called in begin(), when the CA from setServer() is known
+      if (useTls) {
+        tls.setClient(&gsm, true);
+        tls.setCACert(CA_CERT);
+        tls.setBufferSizes(16384, 1024);         // the server sends up to 16 KB blocks
+        tls.setTimeout(30);                      // slow mobile links
+        linkClient = &tls;
+      } else linkClient = &gsm;
+    };
+  }
+#endif
+  // 1.2.0 Ethernet instead of WiFi (ESP32: WT32-ETH01, LAN8720 boards, W5500, PoE boards).
+  // Start the cable yourself in setup() (ETH.begin(...) for your board), then Zapnode.useEthernet(ETH) before begin().
+  // Everything works as on WiFi: encryption, internet clock, local page at http://<board IP>/.
+  template <class E>
+  void useEthernet(E& eth) {
+    using namespace zapnode_impl;
+    E* e = &eth;
+    linkType = LINK_ETH;
+    linkUp = [e] { return e->linkUp() && e->localIP() != IPAddress(0, 0, 0, 0); };
+    linkIp = [e] { return e->localIP().toString(); };
+    linkRssi = [] { return 0; };
+    linkKeep = nullptr;                          // the Ethernet driver reconnects by itself
   }
   void setTime(uint32_t utcSeconds) { zapnode_impl::manualTime = utcSeconds; zapnode_impl::manualAt = millis(); }
   uint32_t utcTime() { time_t t = time(nullptr); return t > 1700000000 ? (uint32_t)t : 0; }
