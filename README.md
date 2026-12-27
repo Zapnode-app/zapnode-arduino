@@ -125,6 +125,7 @@ Zapnode.useSim(modem, gsm, "your.apn");    // instead of setWiFi
 ESP32 boards with a network cable: WT32-ETH01 and other LAN8720 boards, or an ESP32 / S3 / C3 with a W5500 module
 (esp32 board package 3.0 or newer). Start the cable in `setup()` and call `Zapnode.useEthernet(ETH)` before `begin()`;
 everything else works as on WiFi (encryption, internet clock, local page). Example `08_Ethernet`.
+Pick Tools > Partition Scheme > "Minimal SPIFFS (1.9MB APP with OTA)": the Ethernet sketch is too big for the default 1.25 MB.
 
 ## Limits (server)
 

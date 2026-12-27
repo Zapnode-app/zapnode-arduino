@@ -5,7 +5,7 @@
 //   WT32-ETH01: relay IN1 -> IO4, IN2 -> IO14 (the Ethernet chip uses IO0, 16, 18, 19, 21, 22, 23, 25, 26, 27).
 //   W5500 module: SCK, MISO, MOSI, CS, INT, RST to the pins below; relays to ZAP_PIN_RELAY1 / ZAP_PIN_RELAY2.
 // App (Customize): two Switch widgets. Fan: "FAN ON" / "FAN OFF", key "fan". Light: "LIGHT ON" / "LIGHT OFF", key "light".
-// ESP32-C3 / C6: Tools > Partition Scheme > "Minimal SPIFFS (1.9MB APP with OTA)" (the default is too small there).
+// All boards: Tools > Partition Scheme > "Minimal SPIFFS (1.9MB APP with OTA)" (the default 1.25 MB is too small).
 #include <Zapnode.h>
 #include <ETH.h>
 #include <SPI.h>
