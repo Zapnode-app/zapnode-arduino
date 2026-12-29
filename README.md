@@ -16,13 +16,18 @@ Pico W: add `https://github.com/earlephilhower/arduino-pico/releases/download/gl
 to File > Preferences > Additional boards manager URLs first. For code updates from the app pick
 Tools > Flash Size > "2MB (Sketch: 1MB, FS: 1MB)".
 
-## Getting started (5 minutes)
+**Tested on real boards:** ESP32 DevKit (WiFi) and LilyGO T-Call (ESP32 + SIM800L). The other boards compile, and we are still testing them.
 
-1. Arduino IDE: install the board package (table above) and the library **PubSubClient** (Library Manager).
-2. Sketch > Include Library > Add .ZIP Library > pick `Zapnode.zip`.
-3. In the app: **+ Add device** > Other IoT device. Note the device ID and key, and open Device settings > Encryption > ca.pem.
-4. File > Examples > Zapnode > 00_BoardTest first (no wiring, checks everything), then 01_Relays. Fill `secrets.h` (WiFi, setup code, ID, key, ca.pem). Upload.
-5. The device shows **Online** in the app. Add the widgets written at the top of the example.
+## Getting started (about 15 minutes)
+
+The same steps with common errors and fixes: **[Your first board in 15 minutes](https://zapnode.app/docs/first-board/)**.
+
+1. Arduino IDE 2, **Boards Manager**: install the board package (table above). For an ESP32 that is "esp32" by Espressif Systems.
+2. **Library Manager**: install **Zapnode**. When it asks about dependencies, press **Install all** (it needs PubSubClient).
+3. In the app ([app.zapnode.app](https://app.zapnode.app)): **+ Add device** > Other IoT device > **Add and make key**. Type your WiFi and press **Download secrets.h**. Your ID, key, server and certificate are already in the file.
+4. **File > Examples > Zapnode > 00_BoardTest** (no wiring, checks everything), then **File > Save As** in your own folder. Copy your `secrets.h` over the example's own `secrets.h` and open the sketch again.
+5. Connect the board with a USB data cable, pick Tools > Board and Tools > Port, and press **Upload**. No port? Install the driver for the board's USB chip (CH340 or CP210x).
+6. The Serial Monitor (115200 baud) shows `connected (rolling code)` and the device shows **Online** in the app. Open it and press **Make from values** to get your first switch. Next: 01_Relays.
 
 The examples use safe pins for each board (`ZAP_PIN_RELAY1`, `ZAP_PIN_RELAY2`, `ZAP_PIN_ANALOG`, `ZAP_PIN_PWM`);
 the pin list for every board is at the top of each example. In your own sketch use any free pin.
@@ -58,7 +63,7 @@ The board waits up to 60 s for the internet clock before it logs in, so it uses 
 When the internet or the server is down, the board still works:
 
 - **Same WiFi:** open `http://<board IP>/` or `http://<ID>.local/` on a phone or laptop on the same WiFi. Log in with the setup code. You get the board's switches, number boxes, pins in use, readings and a command box. Type `LOCAL` in the Serial Monitor or app console to see the address.
-- **Bluetooth (ESP32, S3, C3, C6; not S2, ESP8266 or Pico W):** write `#define ZAPNODE_BLE` above `#include <Zapnode.h>`, install **NimBLE-Arduino** (2.x) and pick Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA)". The board shows up as `Zapnode-<ID>`.
+- **Bluetooth (ESP32, S3, C3, C6; not S2, ESP8266 or Pico W; still being tested):** write `#define ZAPNODE_BLE` above `#include <Zapnode.h>`, install **NimBLE-Arduino** (2.x) and pick Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA)". The board shows up as `Zapnode-<ID>`.
 - Timers set in the app, WATCH pins and AUTO rules keep running on the board with no internet (timers need the clock, see below).
 - Changes made offline are told to the app when the server is back.
 
